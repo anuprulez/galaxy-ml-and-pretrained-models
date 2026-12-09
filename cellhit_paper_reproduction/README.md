@@ -212,6 +212,16 @@ This run was **local, not Galaxy**.
 
 ### Pearson correlation: comparison with the paper
 
+**Fixed 200-gene check:** `python random_forest_baseline.py --k 200` fits
+SelectKBest (`f_regression`) on the same 548 training samples, then the same
+200-tree RF, without tuning k. On the same 137 test samples it obtains
+**Pearson r = 0.6007**, R² = 0.3519, RMSE = 1.5716 and MAE = 1.1950.
+This is slightly below the 100-gene result (r = 0.6209). Outputs, including
+the 200 selected genes, are preserved separately in
+[results/selectkbest_200_random_forest_camptothecin/](./results/selectkbest_200_random_forest_camptothecin/).
+This is another local exploratory comparison on the reused test split,
+not an independent validation.
+
 Pearson correlation has now been calculated directly from the saved 137
 observed/predicted test pairs, **without retraining or changing predictions**.
 The script now also records `Pearson_r` in its metrics output.
@@ -279,13 +289,77 @@ joined table: ID in column 1, genes in columns 2–18,175 and target in column
 
 ### 2. Select another drug without local custom preprocessing
 
-Upload the corresponding long response table, drug catalog, and
-`features_celligner_ccle.tsv.gz`. Use **Filter** to select an exact `DrugID`.
-Use **Cut** to retain sample ID and `Y`, and **Datamash** to group by sample ID
-and calculate mean `Y` when repeated records exist. Record this aggregation.
-Rename `Y` to `LN_IC50` for GDSC or `LFC` for PRISM. Join by sample ID to the
-expression table and keep only matched finite targets. Audit unmatched rows.
-Do not paste tables by row number unless their IDs/order have been verified.
+#### GDSC: exact files to upload
+
+| File | Purpose |
+|---|---|
+| [gdsc_drug_catalog.tsv](./data/ml_ready/gdsc_drug_catalog.tsv) | Look up a drug's exact ID/name; not ML input |
+| [gdsc_responses_long.tsv.gz](./data/ml_ready/gdsc_responses_long.tsv.gz) | Measured responses for all matched GDSC drugs |
+| [features_celligner_ccle.tsv.gz](./data/ml_ready/features_celligner_ccle.tsv.gz) | Expression predictors shared across drugs |
+
+Upload with **Upload Data**, decompress the `.gz` inputs and set the resulting
+datatype to **tabular**. Do not upload `example_features.tsv.gz` as the
+all-drug feature input: that example has already been restricted to Camptothecin.
+These are already prepared exports; this step uses only existing Galaxy
+tools but **does not start from raw source datasets**.
+
+#### Worked example: Vinblastine, DrugID 1004
+
+1. **Inspect the catalog.** Its columns are `DrugID`, `Drug`.
+   Choose `1004` for Vinblastine (or another exact ID from the catalog).
+2. **Remove beginning of a file:** remove the first line of the long response
+   table so its header cannot be evaluated as numeric data. Keep the original
+   headered dataset in the history. The data columns are:
+
+   ```text
+   c1 COSMICID    c2 DrugID    c3 Drug    c4 Y    c5 sample_id
+   c6 OncotreeCode    c7 OncotreeSubtype
+   c8 OncotreePrimaryDisease    c9 OncotreeLineage
+   ```
+
+3. **Filter data on any column using simple expressions:** condition
+   `c2 == 1004`, with column 2 interpreted as numeric. Inspect the result:
+   every row should have `1004` in column 2 and `Vinblastine` in column 3.
+   For Camptothecin instead use `c2 == 1003`; do not filter on gene columns.
+4. **Datamash:** input is the filtered data, without a header. Group by
+   **column 5** (`sample_id`); operation **mean**, value **column 4** (`Y`).
+   Enable sorting by the group key, or sort on column 5 first. Datamash
+   returns two columns: `sample_id`, mean `Y`. This creates one target per
+   cell line. The exported GDSC table has no duplicate sample/drug pairs,
+   so averaging does not alter its values, but makes the grouping explicit.
+5. **Add the target header:** using Upload's paste-text input, create a
+   one-line tab-separated dataset with `sample_id` and `LN_IC50`. Use
+   **Concatenate datasets** with this header first and Datamash's result
+   second. Do not add a blank line. Rename the result `vinblastine_target`.
+6. **Join two Datasets:** join the expression table's **column 1** to
+   `vinblastine_target`'s **column 1**. Retain matched rows only; do not fill
+   unmatched targets with zeros. Keep an unmatched-ID output if the wrapper
+   supports one, or use **Compare two Datasets** on the ID columns to audit
+   unmatched IDs separately. Most expression samples will not have this
+   drug's response; they should not enter this drug's modeling cohort.
+7. **Cut columns / header handling:** retain one `sample_id`, all 18,174
+   genes and one `LN_IC50`; remove a duplicate join-key column if emitted.
+   Inspect the actual joined header before choosing positions because join
+   wrappers differ in whether they repeat the key. Use header-aware options
+   if available. Otherwise, separate the headers before sorting/joining and
+   restore exactly one combined header afterward with **Concatenate**. Do
+   not allow a header to be joined/sampled as a cell line.
+8. **Check and continue:** the final layout must be `sample_id`, 18,174
+   expression features, `LN_IC50` (**18,176 columns**). Check unique IDs,
+   numeric target and no missing target. Record the observed row count for
+   Vinblastine; do not assume Camptothecin's 685 rows apply to every drug.
+   Proceed to step 3 and split this joined table once. IDs and target are
+   excluded from predictors. Do not paste X and y together by row number.
+
+The catalog is only a lookup table: joining its drug name into X or using
+other drugs' response values as gene predictors would change the task.
+
+For PRISM, upload [prism_drug_catalog.tsv](./data/ml_ready/prism_drug_catalog.tsv),
+[prism_responses_long.tsv.gz](./data/ml_ready/prism_responses_long.tsv.gz)
+and the same expression table. Inspect that response table's header and
+select its `DrugID`, `sample_id` and `Y` columns by their actual positions;
+do not reuse GDSC's numeric column positions. Name its target `LFC`, not
+`LN_IC50`. The two assay targets must remain separate analyses.
 
 Use ordinary tabular Join/Cut tools for the wide expression table; avoid
 SQLite-based Query Tabular for thousands of genes (SQLite commonly limits
