@@ -6,7 +6,8 @@ principles of cancer cell drug sensitivity.** Nature Communications 16, 1654
 
 This is a **separate project from FS4DRP**. It prepares the CellHit paper's
 public inputs for regression; it does not claim to reproduce the published
-performance, train models, or execute a Galaxy workflow.
+performance or execute a Galaxy workflow. A separately requested local
+random-forest baseline is reported below; it was not run in Galaxy.
 
 ## Data sources and scope
 
@@ -61,6 +62,12 @@ The downloader extracts the archived author source to [vendor/](./vendor/).
 The preparation script calls only the archived metadata-construction helpers;
 it does not load serialized models, execute training, or call an LLM.
 
+Both downloaded files were verified against Zenodo's published checksums.
+The aligned matrix contains **1,450 CCLE** and **12,747 TCGA** rows, with
+**18,174 expression features**. All CCLE IDs occur in the archived `Model.csv`.
+Among the exported CCLE rows, `ACH-000779` lacks `CellLineName`; its name
+remains `NA`, without fabricating a name or discarding the identified row.
+
 ## Prepared outputs
 
 All tables use a header and tab separators. Compressed tables are ordinary
@@ -84,6 +91,65 @@ See [validation.json](./data/ml_ready/validation.json) for observed dimensions,
 not paper-wide counts copied without checking. `sample_id` is an identifier,
 never a predictive feature. Other response columns are not gene predictors.
 
+### Completed preparation: observed sizes
+
+| Dataset | Samples | Drugs/features | Response records |
+|---|---:|---:|---:|
+| Aligned CCLE expression | 1,450 | 18,174 genes | — |
+| GDSC matched to expression | 686 | 286 drugs | 169,208 |
+| PRISM matched to expression | 887 | 6,337 drugs | 3,810,028 |
+| Camptothecin example | 685 | 18,174 genes + one LN_IC50 target | 685 |
+
+Expression matching excludes **60,559 GDSC** and **57,816 PRISM** records;
+these remain available in the exclusion tables. Neither matched response
+table has duplicate sample/drug pairs after its documented construction.
+The example's feature and target files have exactly the same ordered IDs,
+unique gene names, and finite numeric values. No model is trained during
+dataset preparation; the separate local baseline below uses these exports.
+
+## Local random-forest check: Camptothecin (completed)
+
+At the user's request, [random_forest_baseline.py](./random_forest_baseline.py)
+was run **locally, not in Galaxy**, on the prepared Camptothecin pair.
+This is continuous LN_IC50 regression, not classification: there is no
+percentage “accuracy” or ROC AUC to report.
+
+- 685 samples, 18,174 expression features; sample IDs excluded from predictors.
+- One shuffled 80/20 split, seed 42: **548 train / 137 held-out test**.
+- One RandomForestRegressor: 200 trees, `max_features='sqrt'`,
+  `min_samples_leaf=2`, unlimited depth, bootstrap enabled, random seed 42.
+- No hyperparameter search, extra scaling, imputation or feature selection.
+  Parameters were fixed before test evaluation; only training rows fit the forest.
+- Comparator: a constant prediction equal to the **training** target mean.
+
+| Model | Test R² | Test RMSE | Test MAE |
+|---|---:|---:|---:|
+| Random forest | **0.2886** | **1.6466** | **1.2593** |
+| Training-mean predictor | −0.0009 | 1.9531 | 1.6197 |
+
+The forest improves on the mean-response baseline on this split. R² of 0.289
+is **not 28.9% accuracy**; it describes squared-error improvement relative
+to the test-mean reference. RMSE/MAE are in the target's natural-log IC50
+scale. This is one exploratory split for one drug, not paper-wide validation.
+The upstream Celligner-alignment caveat below still applies. Reusing these
+test results for subsequent parameter choice would make later comparisons
+exploratory rather than untouched held-out evaluation.
+
+Reproduce with the dependencies in [requirements.txt](./requirements.txt):
+
+```bash
+python random_forest_baseline.py
+```
+
+Saved outputs in [results/random_forest_camptothecin/](./results/random_forest_camptothecin/):
+[metrics.tsv](./results/random_forest_camptothecin/metrics.tsv),
+[predictions.tsv](./results/random_forest_camptothecin/predictions.tsv),
+[train_ids.tsv](./results/random_forest_camptothecin/train_ids.tsv),
+[test_ids.tsv](./results/random_forest_camptothecin/test_ids.tsv) and
+[run.json](./results/random_forest_camptothecin/run.json), including input
+hashes, parameters and library versions. These local results do not validate
+the proposed Galaxy workflow.
+
 ### Response construction
 
 The archived GDSC helper maps COSMIC IDs to `ModelID`, restricts to the
@@ -105,6 +171,83 @@ Both targets are continuous measurements; lower values generally indicate
 greater sensitivity. GDSC LN_IC50 and PRISM LFC have different definitions
 and scales. Do not concatenate them as one interchangeable target. Neither
 is AUROC, classification accuracy, or a clinical response probability.
+
+### SelectKBest → random forest (completed locally)
+
+The requested feature-selection run uses a pipeline of
+`SelectKBest(f_regression) → RandomForestRegressor`. Five-fold shuffled CV
+(seed 42) on the **548 training samples only** chooses k from
+`[50, 100, 250, 500, 1000]` by negative MSE. The selector is fitted separately
+inside every CV training fold, never on the full cohort before splitting.
+The random-forest parameters remain identical to the original baseline.
+The best k is **100 genes**; its CV RMSE, calculated as the square root of
+mean fold MSE, is **1.4397**. The chosen pipeline is refitted on all training
+samples before predicting the same 137 test samples.
+
+| Model | Test R² | Test RMSE | Test MAE |
+|---|---:|---:|---:|
+| Original RF, all 18,174 genes | 0.2886 | 1.6466 | 1.2593 |
+| SelectKBest, 100 genes → RF | **0.3752** | **1.5431** | **1.1690** |
+| Training-mean predictor | −0.0009 | 1.9531 | 1.6197 |
+
+Feature selection improved this split's scores, but this is an **exploratory
+comparison on a previously inspected test split**, not fresh independent
+confirmation or exact paper reproduction. R² is not percentage accuracy.
+The selected features reflect univariate linear associations in training
+data, not established causal mechanisms or MOA gene annotations; feature
+p-values are not adjusted for multiple testing and are not discovery claims.
+
+```bash
+python random_forest_baseline.py --select-kbest
+```
+
+The original baseline outputs are preserved. New outputs are in
+[results/selectkbest_random_forest_camptothecin/](./results/selectkbest_random_forest_camptothecin/):
+[metrics.tsv](./results/selectkbest_random_forest_camptothecin/metrics.tsv),
+[predictions.tsv](./results/selectkbest_random_forest_camptothecin/predictions.tsv),
+[selected_features.tsv](./results/selectkbest_random_forest_camptothecin/selected_features.tsv),
+[cv_results.tsv](./results/selectkbest_random_forest_camptothecin/cv_results.tsv)
+and [run.json](./results/selectkbest_random_forest_camptothecin/run.json).
+This run was **local, not Galaxy**.
+
+### Pearson correlation: comparison with the paper
+
+Pearson correlation has now been calculated directly from the saved 137
+observed/predicted test pairs, **without retraining or changing predictions**.
+The script now also records `Pearson_r` in its metrics output.
+
+| Local Camptothecin model | Test Pearson r | Test R² |
+|---|---:|---:|
+| RF, all genes | 0.5434 | 0.2886 |
+| SelectKBest, 100 genes → RF | **0.6209** | **0.3752** |
+
+The training-mean predictor has undefined Pearson correlation because its
+predictions are constant; its saved correlation is `NA`, not zero.
+**R² = 0.3752 was never Pearson r = 0.3752 or percentage accuracy.**
+
+For context, the [paper's Results and model-evaluation sections](https://www.nature.com/articles/s41467-025-56827-5)
+report distinct types of correlation:
+
+- The high score around **0.89** is an **aggregate, multi-drug** result for
+  XGBoost with transcriptomic features and drug one-hot representations.
+  Pooling responses across drugs includes between-drug variation; it is not
+  a Camptothecin-only performance target.
+- For **286 individual-drug all-gene models**, the reported median correlation
+  is approximately **0.40**, with Venetoclax around **0.72** as the best model
+  in that comparison. These are different drugs/protocols, not an exact
+  Camptothecin reference score.
+- The publication evaluates 20 split seeds and distinguishes pooled
+  original-scale evaluation from per-drug evaluation. Our result is one
+  reused 80/20 split. Per-drug affine target standardization alone does not
+  change Pearson r, but pooling drugs with different means/scales changes
+  what the aggregate correlation measures.
+
+Our **r = 0.6209** is therefore in the range of the paper's individual-drug
+correlations and above its reported all-drug median, but this **does not
+establish matching paper performance for Camptothecin**. That requires the
+drug-specific reference result and matching data, features and repeated
+split protocol. No new tuning was performed to chase the pooled 0.89 score.
+The already-inspected test split and upstream alignment caveats remain.
 
 ## Galaxy: existing-tool workflow
 
@@ -130,6 +273,9 @@ existing **Join two Datasets** tool using the `sample_id` column in both.
 Keep one ID column and exactly one target. Ensure the header is handled as
 a header, not as a sample; if needed separate it and restore it afterward.
 The result is `sample_id`, all numeric expression columns, then `LN_IC50`.
+For the default example, expect **685 data rows and 18,176 columns** in the
+joined table: ID in column 1, genes in columns 2–18,175 and target in column
+18,176. Do not select the identifier or target as predictors.
 
 ### 2. Select another drug without local custom preprocessing
 
@@ -155,6 +301,8 @@ disjoint and cover the joined cohort. For a single drug there is one row per
 cell line after aggregation. For multi-drug or replicate-preserving experiments,
 split by cell-line ID first, then join all its measurements to the assigned
 partition; random pair splitting leaks cell lines across partitions.
+For the 685-row example, a scikit-learn 20% split yields **548 training and
+137 test rows**; verify the installed Galaxy splitter's rounding behavior.
 
 This simple 80/20 split is a new baseline protocol, **not the author's
 tissue-based split**. The archived loader selects up to two cell lines per
@@ -208,18 +356,174 @@ metrics as outputs. Keep dataset checksums with the history. No `.ga` file
 is supplied here because this guide has not been run against a specific
 Galaxy installation and its installed tool versions.
 
-### Preparing from archived inputs inside Galaxy
+### Complete worked route: archived datasets → Camptothecin predictions
 
-If the server provides an existing **Jupyter/Python interactive tool**, upload
-the source archive and Feather file plus the scripts in this directory,
-install the listed dependencies in that environment, and run
-`download_sources.py` / `prepare_ml_data.py`. If interactive network access is
-disabled, upload the already downloaded inputs and Zenodo record first;
-the downloader reuses verified files. Import the generated TSV files into
-the history afterward using the interactive tool's documented export route.
-Do not assume arbitrary Python scripts can be run by an ordinary Galaxy
-tabular tool. De novo Celligner alignment and MOA model training require
-the corresponding scientific environment and are not replaced by Join/Cut.
+**Starting-point definition:** “raw” here means the downloaded, unmodified
+paper-source files: the source/data ZIP and the supplied aligned Feather
+matrix. The expression input is already processed by the authors. This is
+**not a FASTQ → quantification → de novo Celligner reproduction**, nor a
+GUI-only route from unprocessed transcriptomics. Preparation runs inside an
+existing Galaxy Jupyter/Python interactive tool; subsequent modeling uses
+the existing Galaxy ML tools described above.
+
+| Stage | Galaxy operation | Saved result / acceptance check |
+|---|---|---|
+| A | Upload/download original ZIP and Feather | Original inputs and checksums in history |
+| B | Galaxy Python interactive environment: extract, map IDs, filter and export | 685 matched Camptothecin samples; 18,174 predictors |
+| C | Import TSVs; Join on sample ID | 685 rows; one ID, 18,174 genes, one LN_IC50 |
+| D | One shuffled 80/20 split, seed 42 | 548 train / 137 test; disjoint sample IDs |
+| E | Pipeline Builder + training-only SearchCV | Best fitted StandardScaler → Ridge pipeline and CV scores |
+| F | Model Prediction + regression evaluation | 137 predictions, observed targets, regression metrics |
+| G | Save/export history and workflow | Inputs, provenance, split IDs, fitted model and final outputs |
+
+#### A. Bring the original inputs into a Galaxy history
+
+Create the history `CellHit GDSC Camptothecin regression`. Use **Upload Data →
+Paste/Fetch data** with the following URLs, one dataset per URL (or upload
+the already verified local copies if remote fetching is unavailable):
+
+```text
+https://zenodo.org/records/14356698/files/raimondilab/CellHit-0.1.0-alpha.zip?download=1
+https://zenodo.org/records/14356698/files/celligner_CCLE_TCGA.feather?download=1
+https://zenodo.org/api/records/14356698
+```
+
+Keep the ZIP and Feather as binary inputs; do not convert either to tabular.
+The JSON response is the Zenodo record. Rename these history datasets
+`CellHit-0.1.0-alpha.zip`, `celligner_CCLE_TCGA.feather`, and
+`zenodo_record.json`. Upload [download_sources.py](./download_sources.py),
+[prepare_ml_data.py](./prepare_ml_data.py) and
+[requirements.txt](./requirements.txt) as well. The ZIP is 67,774,092 bytes;
+the Feather is 2,071,616,946 bytes. The verification script checks the
+record's checksums, not just filenames or size.
+
+#### B. Prepare the drug dataset inside Galaxy
+
+Launch an existing **Jupyter/Python interactive tool** and select these
+history inputs. Allocate several GB of RAM and enough scratch space for
+the inputs, extraction and exported tables. Use the tool's documented input
+mount/copy mechanism to place them in this working layout; mounting paths
+and dataset filenames are server-specific, so do not assume local workstation
+paths also exist inside Galaxy:
+
+```text
+cellhit_work/
+  download_sources.py
+  prepare_ml_data.py
+  requirements.txt
+  data/raw/
+    CellHit-0.1.0-alpha.zip
+    celligner_CCLE_TCGA.feather
+    zenodo_record.json
+```
+
+In the interactive environment's terminal, change into `cellhit_work` and run:
+
+```bash
+python -m pip install -r requirements.txt
+python download_sources.py
+python prepare_ml_data.py --gdsc-drug-id 1003
+```
+
+If the environment cannot access package repositories, use an environment
+with the listed dependencies preinstalled. With all three raw files staged,
+the downloader does not need to fetch them again: it verifies them and
+extracts the archived data/code. No trained-model download is needed.
+
+The preparation performs these concrete transformations:
+
+1. Read the Feather matrix, select `Source == CCLE`, retain the 18,174
+   numeric expression columns and rename its `index` identifier to `sample_id`.
+2. Read archived `GDSC2_fitted_dose_response_24Jul22.csv`: keep `COSMIC_ID`,
+   `DRUG_ID`, `DRUG_NAME` and `LN_IC50` as the response fields.
+3. Join its COSMIC identifier to `Model.csv`'s `COSMICID`, obtaining the
+   stable `ModelID`/DepMap sample ID. Retain the archived `GDSC_drugs.csv`
+   drug list and the helper's more-than-ten-record filter.
+4. Match responses to available CCLE expression by ID. Save the excluded
+   response records rather than silently discarding their provenance.
+5. Select **Camptothecin, GDSC DrugID 1003**. Average repeated LN_IC50 values
+   per sample if present (none occur in the prepared matched GDSC table).
+   Keep only samples with observed responses; never infer or zero-fill labels.
+6. Put X and y in identical sample order and check unique IDs/gene names and
+   finite values. Export 685 rows with 18,174 predictors and one target.
+
+The script also exports the complete GDSC and PRISM tables for later drugs;
+these do not become additional predictors in this Camptothecin analysis.
+Import the files below back into the history using the interactive tool's
+documented export-to-history mechanism **before stopping the environment**:
+
+- `data/ml_ready/example_features.tsv.gz`
+- `data/ml_ready/example_target.tsv`
+- `data/ml_ready/validation.json`
+- `data/ml_ready/gdsc_drug_catalog.tsv`
+- `data/ml_ready/gdsc_excluded_no_expression.tsv.gz`
+- `data/raw/sources.json`
+
+Keep the scripts and original inputs in the history too. If the server has
+no interactive Python tool, perform this preparation locally with the same
+scripts and upload the exports; explicitly record that preparation was
+outside Galaxy. Do not claim ordinary Join/Cut tools can read the Feather
+matrix or run arbitrary Python.
+
+#### C–E. Join, split and train using existing Galaxy tools
+
+Continue with **steps 1 and 3–5 above** (skip step 2 for the default example).
+Join the two exported tables on `sample_id`; remove any duplicated join-key
+column and verify the resulting schema before selecting numeric columns.
+For the documented layout, select columns **2–18,175** as predictors and
+**18,176** as the target. Split the whole paired table once, then connect
+only the 548-row training partition to SearchCV. Use 5-fold training-only
+CV with the alpha grid and pipeline specified above; do not let SearchCV
+make an additional test holdout when the 137-row partition already exists.
+Save the fitted best pipeline and all CV results, not just its unfitted
+Pipeline Builder definition. The separate test partition must not influence
+scaling, hyperparameters or feature selection.
+
+#### F. Produce final per-cell-line predictions and metrics
+
+Follow **step 6 above**. With **Cut**, create test gene-only input in training
+column order, plus separate test-ID and observed-LN_IC50 tables. Supply only
+the genes to Model Prediction, using the fitted best pipeline's regression
+`predict` operation. Do not refit the scaler or model on the test data.
+
+Save a human-readable final table with this schema:
+
+```text
+sample_id    observed_LN_IC50    predicted_LN_IC50    residual
+```
+
+There must be **137 prediction rows**. If the prediction wrapper preserves
+input row order, use **Paste two files side by side** to combine the test IDs,
+observed targets and predictions; check counts and header handling first.
+If it reorders rows, join using preserved IDs instead—never guess the pairing.
+Use **Compute** for `residual = observed_LN_IC50 - predicted_LN_IC50`.
+Generate an observed-versus-predicted scatter plot and a residual plot using
+the installed plotting tools. Save R², RMSE and MAE; optionally report Pearson
+and Spearman correlations. Lower predicted LN_IC50 indicates greater predicted
+sensitivity within this assay, not a patient treatment recommendation.
+
+For the mean-response comparison, compute the **training** target mean with
+Datamash. Use that single constant as every test prediction and calculate
+its test MAE/RMSE/R² with the same scoring tool. This baseline must not use
+the test-target mean. Do not tune again after inspecting the test scores.
+No numerical model-performance results are supplied here: training and
+prediction have not been run on a Galaxy server.
+
+#### G. Preserve the complete analysis
+
+Follow **step 7 above**, including the preparation inputs and script versions
+in the saved history. Export the ordinary tabular/ML stages as a `.ga`
+workflow after a successful invocation. An interactive Python session is
+not automatically a reproducible batch workflow step: preserve its commands,
+environment and exported datasets, and record this manual boundary in the
+workflow annotation. Fully unattended raw-input preparation would require a
+suitable installed batch tool/wrapper; none is supplied or claimed here.
+
+Final deliverables are the source/checksum manifest, preparation validation,
+train/test IDs, CV results, fitted pipeline, 137-row prediction/residual table,
+regression metrics, plots, and exported history/workflow. This completes the
+documented **paper-source-data → held-out ML predictions** route for one drug,
+without asserting de novo RNA-seq processing or exact CellHit reproduction.
 
 ## Important limitations for interpretation and reproduction
 
